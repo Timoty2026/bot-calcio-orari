@@ -1,0 +1,92 @@
+import requests
+import time
+import os
+from difflib import get_close_matches
+
+API1_KEY = os.getenv("API1_KEY")
+API2_KEY = os.getenv("API2_KEY")
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
+
+LEAGUES = {
+    "Serie A": {"id": 135, "odds": "soccer_italy_serie_a"},
+    "Premier League": {"id": 39, "odds": "soccer_epl"},
+    "La Liga": {"id": 140, "odds": "soccer_spain_la_liga"}
+}
+
+sent_alerts = set()
+
+def send_telegram(msg):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    requests.post(url, data={"chat_id": CHAT_ID, "text": msg})
+
+def normalize(name):
+    return name.lower().replace("fc", "").strip()
+
+def get_api1_matches(league_id):
+    url = "https://api-football-v1.p.rapidapi.com/v3/fixtures"
+    headers = {
+        "X-RapidAPI-Key": API1_KEY,
+        "X-RapidAPI-Host": "api-football-v1.p.rapidapi.com"
+    }
+    params = {"league": league_id, "season": "2025"}
+    data = requests.get(url, headers=headers, params=params).json()
+
+    matches = {}
+    for m in data["response"]:
+        home = normalize(m["teams"]["home"]["name"])
+        away = normalize(m["teams"]["away"]["name"])
+        matches[f"{home} vs {away}"] = m["fixture"]["date"]
+
+    return matches
+
+def get_api2_matches(odds_key):
+    url = f"https://api.the-odds-api.com/v4/sports/{odds_key}/odds/?apiKey={API2_KEY}"
+    data = requests.get(url).json()
+
+    matches = {}
+    for m in data:
+        home = normalize(m["home_team"])
+        away = normalize(m["away_team"])
+        matches[f"{home} vs {away}"] = m["commence_time"]
+
+    return matches
+
+def match_keys(key, keys_list):
+    match = get_close_matches(key, keys_list, n=1, cutoff=0.65)
+    return match[0] if match else None
+
+def check_all_leagues():
+    global sent_alerts
+
+    for league_name, info in LEAGUES.items():
+        api1 = get_api1_matches(info["id"])
+        api2 = get_api2_matches(info["odds"])
+
+        for k1 in api1:
+            k2 = match_keys(k1, list(api2.keys()))
+
+            if k2:
+                time1 = api1[k1]
+                time2 = api2[k2]
+
+                key_alert = (league_name, k1, time1, time2)
+
+                if time1 != time2 and key_alert not in sent_alerts:
+                    msg = f"⚠️ Cambio orario!\n{league_name}\n{k1}\nAPI1: {time1}\nAPI2: {time2}"
+                    send_telegram(msg)
+                    sent_alerts.add(key_alert)
+
+def main():
+    send_telegram("🤖 Bot attivo!")
+
+    while True:
+        try:
+            check_all_leagues()
+            time.sleep(600)
+        except Exception as e:
+            send_telegram(f"Errore: {e}")
+            time.sleep(60)
+
+if __name__ == "__main__":
+    main()
